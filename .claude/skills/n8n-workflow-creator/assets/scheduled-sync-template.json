@@ -1,0 +1,416 @@
+{
+  "name": "Scheduled Data Synchronization",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "cron-trigger-1",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.source.com/data",
+        "authentication": "genericCredentialType",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "updated_since",
+              "value": "={{ $now.minus({hours: 6}).toISO() }}"
+            },
+            {
+              "name": "limit",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {
+          "retry": {
+            "enabled": true,
+            "maxRetries": 5,
+            "waitBetweenRetries": 5000
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "http-fetch-1",
+      "name": "Fetch Updated Records",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ $json.data }}",
+              "rightValue": "",
+              "operation": {
+                "type": "object",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "condition-2",
+              "leftValue": "={{ Array.isArray($json.data) }}",
+              "rightValue": true,
+              "operation": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combineOperation": "all"
+        },
+        "options": {}
+      },
+      "id": "if-has-data-1",
+      "name": "Has Data?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Extract and flatten the data array\nconst records = $input.first().json.data;\n\n// Transform each record\nconst transformedItems = records.map((record, index) => {\n  return {\n    json: {\n      id: record.id,\n      name: record.name,\n      email: record.email?.toLowerCase(),\n      status: record.status || 'active',\n      lastUpdated: record.updated_at,\n      syncedAt: new Date().toISOString(),\n      sourceSystem: 'API',\n      recordNumber: index + 1\n    }\n  };\n});\n\nreturn transformedItems;"
+      },
+      "id": "code-transform-1",
+      "name": "Transform Records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 180]
+    },
+    {
+      "parameters": {
+        "batchSize": 100,
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "split-batches-1",
+      "name": "Split Into Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1120, 180]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO users (id, name, email, status, last_updated, synced_at, source_system)\nVALUES\n{{ $json.map(item => `('${item.id}', '${item.name}', '${item.email}', '${item.status}', '${item.lastUpdated}', '${item.syncedAt}', '${item.sourceSystem}')`).join(',\\n') }}\nON CONFLICT (id) DO UPDATE SET\n  name = EXCLUDED.name,\n  email = EXCLUDED.email,\n  status = EXCLUDED.status,\n  last_updated = EXCLUDED.last_updated,\n  synced_at = EXCLUDED.synced_at;",
+        "options": {}
+      },
+      "id": "postgres-upsert-1",
+      "name": "Upsert to Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1340, 180],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "condition-db-error",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operation": {
+                "type": "string",
+                "operation": "isEmpty"
+              }
+            }
+          ],
+          "combineOperation": "all"
+        },
+        "options": {}
+      },
+      "id": "if-db-success-1",
+      "name": "DB Success?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 180]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assignment-error",
+              "name": "failedBatch",
+              "value": "={{ $json }}",
+              "type": "object"
+            },
+            {
+              "id": "assignment-error-msg",
+              "name": "errorMessage",
+              "value": "={{ $json.error?.message }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-batch-error-1",
+      "name": "Log Failed Batch",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "merge-batches-1",
+      "name": "Collect All Batches",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [2000, 180]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assignment-summary-1",
+              "name": "totalRecords",
+              "value": "={{ $input.all().length }}",
+              "type": "number"
+            },
+            {
+              "id": "assignment-summary-2",
+              "name": "successfulBatches",
+              "value": "={{ $input.all().filter(item => !item.json.error).length }}",
+              "type": "number"
+            },
+            {
+              "id": "assignment-summary-3",
+              "name": "failedBatches",
+              "value": "={{ $input.all().filter(item => item.json.error).length }}",
+              "type": "number"
+            },
+            {
+              "id": "assignment-summary-4",
+              "name": "syncCompletedAt",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "assignment-summary-5",
+              "name": "workflow",
+              "value": "={{ $workflow.name }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-summary-1",
+      "name": "Create Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2220, 180]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/YOUR/WEBHOOK/URL",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"📊 Sync Completed\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*{{ $json.workflow }}* completed\\n\\n*Total Records:* {{ $json.totalRecords }}\\n*Successful:* {{ $json.successfulBatches }}\\n*Failed:* {{ $json.failedBatches }}\"\n      }\n    },\n    {\n      \"type\": \"context\",\n      \"elements\": [\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"Completed at {{ $json.syncCompletedAt }}\"\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "http-slack-summary-1",
+      "name": "Send Summary Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2440, 180]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assignment-no-data",
+              "name": "message",
+              "value": "No new records to sync",
+              "type": "string"
+            },
+            {
+              "id": "assignment-no-data-time",
+              "name": "checkedAt",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-no-data-1",
+      "name": "No Data Message",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [900, 420]
+    }
+  ],
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Fetch Updated Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Updated Records": {
+      "main": [
+        [
+          {
+            "node": "Has Data?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Data?": {
+      "main": [
+        [
+          {
+            "node": "Transform Records",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Data Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transform Records": {
+      "main": [
+        [
+          {
+            "node": "Split Into Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Into Batches": {
+      "main": [
+        [
+          {
+            "node": "Upsert to Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert to Database": {
+      "main": [
+        [
+          {
+            "node": "DB Success?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DB Success?": {
+      "main": [
+        [
+          {
+            "node": "Collect All Batches",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Failed Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Batch": {
+      "main": [
+        [
+          {
+            "node": "Collect All Batches",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Collect All Batches": {
+      "main": [
+        [
+          {
+            "node": "Create Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Summary Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-01-15T00:00:00.000Z"
+}
