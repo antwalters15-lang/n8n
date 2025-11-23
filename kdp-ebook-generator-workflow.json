@@ -1,0 +1,486 @@
+{
+  "name": "KDP Ebook Generator with Free HuggingFace",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger-1",
+      "name": "Start Ebook Generation",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 400],
+      "notes": "Click 'Test workflow' to start generating your ebook"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "config-topic",
+              "name": "topic",
+              "value": "Productivity and Time Management",
+              "type": "string"
+            },
+            {
+              "id": "config-genre",
+              "name": "genre",
+              "value": "Self-Help / Business",
+              "type": "string"
+            },
+            {
+              "id": "config-chapters",
+              "name": "numberOfChapters",
+              "value": 8,
+              "type": "number"
+            },
+            {
+              "id": "config-words",
+              "name": "wordsPerChapter",
+              "value": 1500,
+              "type": "number"
+            },
+            {
+              "id": "config-author",
+              "name": "authorName",
+              "value": "Your Name Here",
+              "type": "string"
+            },
+            {
+              "id": "config-token",
+              "name": "huggingfaceToken",
+              "value": "hf_YOUR_TOKEN_HERE",
+              "type": "string"
+            },
+            {
+              "id": "config-model",
+              "name": "textModel",
+              "value": "mistralai/Mistral-7B-Instruct-v0.2",
+              "type": "string"
+            },
+            {
+              "id": "config-image-model",
+              "name": "imageModel",
+              "value": "stabilityai/stable-diffusion-2-1",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-config-1",
+      "name": "Configure Ebook Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 400],
+      "notes": "Edit these values - topic, genre, numberOfChapters (8), wordsPerChapter (1500), authorName, huggingfaceToken (get free at huggingface.co/settings/tokens)"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api-inference.huggingface.co/models/{{ $json.textModel }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.huggingfaceToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"inputs\": \"You are an expert book outline creator. Create a detailed {{ $json.numberOfChapters }}-chapter outline for a {{ $json.genre }} book about {{ $json.topic }}. Format each chapter as: Chapter 1: Title, Chapter 2: Title, etc. Only output the chapter titles, one per line.\", \"parameters\": { \"max_new_tokens\": 500, \"temperature\": 0.7, \"return_full_text\": false } }",
+        "options": {
+          "retry": {
+            "enabled": true,
+            "maxRetries": 3,
+            "waitBetweenRetries": 5000
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "http-outline-1",
+      "name": "Generate Book Outline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 400],
+      "notes": "Uses HuggingFace Inference API (FREE) to generate book outline with Mistral-7B"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const config = $input.first().json;\nconst response = $input.last().json;\n\nlet outlineText = '';\nif (Array.isArray(response) && response.length > 0) {\n  outlineText = response[0].generated_text || '';\n} else if (response.generated_text) {\n  outlineText = response.generated_text;\n}\n\nconst lines = outlineText.split('\\n').filter(line => line.trim());\nconst chapters = [];\n\nlines.forEach((line, index) => {\n  const match = line.match(/Chapter\\s+(\\d+)\\s*:?\\s*(.+)/i);\n  if (match) {\n    chapters.push({\n      chapterNumber: parseInt(match[1]),\n      title: match[2].trim()\n    });\n  }\n});\n\nif (chapters.length === 0) {\n  for (let i = 1; i <= config.numberOfChapters; i++) {\n    chapters.push({\n      chapterNumber: i,\n      title: `Chapter ${i}: ${config.topic} - Part ${i}`\n    });\n  }\n}\n\nwhile (chapters.length < config.numberOfChapters) {\n  chapters.push({\n    chapterNumber: chapters.length + 1,\n    title: `Chapter ${chapters.length + 1}: ${config.topic} - Part ${chapters.length + 1}`\n  });\n}\n\nif (chapters.length > config.numberOfChapters) {\n  chapters.splice(config.numberOfChapters);\n}\n\nreturn chapters.map(chapter => ({\n  json: {\n    ...config,\n    chapterNumber: chapter.chapterNumber,\n    chapterTitle: chapter.title,\n    generatedChapters: [],\n    totalChapters: chapters.length\n  }\n}));"
+      },
+      "id": "code-parse-outline-1",
+      "name": "Parse Outline into Chapters",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400],
+      "notes": "Parses the AI-generated outline and creates individual chapter objects"
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "split-batches-1",
+      "name": "Process Chapters One by One",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1120, 400],
+      "notes": "Processes one chapter at a time to respect API rate limits"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api-inference.huggingface.co/models/{{ $json.textModel }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.huggingfaceToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"inputs\": \"Write a comprehensive {{ $json.wordsPerChapter }}-word chapter for a {{ $json.genre }} book about {{ $json.topic }}. Chapter {{ $json.chapterNumber }}: {{ $json.chapterTitle }}. Write engaging, informative content with practical examples and actionable advice. Make it professional and well-structured with clear paragraphs.\", \"parameters\": { \"max_new_tokens\": 2000, \"temperature\": 0.7, \"top_p\": 0.95, \"return_full_text\": false } }",
+        "options": {
+          "retry": {
+            "enabled": true,
+            "maxRetries": 3,
+            "waitBetweenRetries": 5000
+          },
+          "timeout": 90000
+        }
+      },
+      "id": "http-chapter-1",
+      "name": "Generate Chapter Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 400],
+      "notes": "Generates full chapter content using Mistral-7B via HuggingFace API (FREE)"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst response = $input.last().json;\n\nlet chapterContent = '';\nif (Array.isArray(response) && response.length > 0) {\n  chapterContent = response[0].generated_text || '';\n} else if (response.generated_text) {\n  chapterContent = response.generated_text;\n}\n\nchapterContent = chapterContent.trim();\n\nconst formattedChapter = {\n  chapterNumber: item.chapterNumber,\n  title: item.chapterTitle,\n  content: chapterContent,\n  wordCount: chapterContent.split(/\\s+/).length,\n  generatedAt: new Date().toISOString()\n};\n\nif (!item.generatedChapters) {\n  item.generatedChapters = [];\n}\nitem.generatedChapters.push(formattedChapter);\n\nreturn [{\n  json: {\n    ...item,\n    currentChapter: formattedChapter,\n    progress: `Chapter ${item.chapterNumber} of ${item.totalChapters} completed`,\n    percentComplete: Math.round((item.chapterNumber / item.totalChapters) * 100)\n  }\n}];"
+      },
+      "id": "code-format-chapter-1",
+      "name": "Format Chapter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 400],
+      "notes": "Formats and tracks chapter generation progress"
+    },
+    {
+      "parameters": {
+        "amount": 15,
+        "unit": "seconds"
+      },
+      "id": "wait-rate-limit-1",
+      "name": "Wait for Rate Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1780, 400],
+      "notes": "15 second delay to respect HuggingFace free tier rate limits",
+      "webhookId": "rate-limit-wait"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.all();\nconst firstItem = items[0].json;\n\nconst allChapters = [];\nitems.forEach(item => {\n  if (item.json.currentChapter) {\n    allChapters.push(item.json.currentChapter);\n  }\n});\n\nallChapters.sort((a, b) => a.chapterNumber - b.chapterNumber);\n\nconst totalWords = allChapters.reduce((sum, ch) => sum + ch.wordCount, 0);\n\nlet bookText = `${firstItem.topic}\\n`;\nbookText += `by ${firstItem.authorName}\\n\\n`;\nbookText += `Genre: ${firstItem.genre}\\n\\n`;\nbookText += '='.repeat(60) + '\\n\\n';\n\nallChapters.forEach(chapter => {\n  bookText += `CHAPTER ${chapter.chapterNumber}\\n`;\n  bookText += `${chapter.title}\\n\\n`;\n  bookText += chapter.content + '\\n\\n';\n  bookText += '='.repeat(60) + '\\n\\n';\n});\n\nreturn [{\n  json: {\n    ...firstItem,\n    chapters: allChapters,\n    bookText: bookText,\n    totalWords: totalWords,\n    totalChapters: allChapters.length,\n    compiledAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "code-compile-book-1",
+      "name": "Compile Complete Book",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 400],
+      "notes": "Combines all chapters into complete book"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api-inference.huggingface.co/models/{{ $json.imageModel }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.huggingfaceToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"inputs\": \"Professional book cover design for {{ $json.topic }}, {{ $json.genre }} genre, minimalist, modern, clean typography, high quality, bestseller style, 3:4 aspect ratio\", \"parameters\": { \"negative_prompt\": \"blurry, low quality, distorted, ugly, watermark, text\", \"num_inference_steps\": 30, \"guidance_scale\": 7.5 } }",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          },
+          "retry": {
+            "enabled": true,
+            "maxRetries": 3,
+            "waitBetweenRetries": 5000
+          },
+          "timeout": 120000
+        }
+      },
+      "id": "http-cover-1",
+      "name": "Generate Cover Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2220, 400],
+      "notes": "Creates book cover using Stable Diffusion 2.1 via HuggingFace (FREE)"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst coverData = $input.last().binary;\n\nconst htmlContent = `<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>${item.topic}</title>\n  <style>\n    body { font-family: 'Georgia', serif; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 20px; color: #333; }\n    h1 { font-size: 2.5em; margin-bottom: 0.5em; color: #1a1a1a; text-align: center; page-break-before: always; }\n    h2 { font-size: 2em; margin-top: 2em; margin-bottom: 1em; color: #2a2a2a; page-break-before: always; }\n    p { margin-bottom: 1em; text-align: justify; }\n    .cover { text-align: center; page-break-after: always; margin-bottom: 3em; }\n    .author { font-size: 1.5em; text-align: center; margin-top: 1em; font-style: italic; }\n    .chapter { margin-top: 3em; page-break-before: always; }\n    .chapter-number { font-size: 1.2em; color: #666; text-transform: uppercase; letter-spacing: 2px; }\n    .chapter-title { font-size: 2em; margin-top: 0.5em; margin-bottom: 1.5em; }\n    hr { border: none; border-top: 2px solid #ddd; margin: 2em 0; }\n  </style>\n</head>\n<body>\n  <div class=\"cover\">\n    <h1>${item.topic}</h1>\n    <p class=\"author\">by ${item.authorName}</p>\n    <p><strong>Genre:</strong> ${item.genre}</p>\n  </div>\n  <div class=\"toc\">\n    <h2>Table of Contents</h2>\n    <ul>\n${item.chapters.map(ch => `      <li>Chapter ${ch.chapterNumber}: ${ch.title}</li>`).join('\\n')}\n    </ul>\n  </div>\n  <hr>\n${item.chapters.map(chapter => `\n  <div class=\"chapter\">\n    <p class=\"chapter-number\">Chapter ${chapter.chapterNumber}</p>\n    <h2 class=\"chapter-title\">${chapter.title}</h2>\n    ${chapter.content.split('\\n\\n').map(para => `<p>${para.trim()}</p>`).join('\\n    ')}\n  </div>\n  <hr>`).join('\\n')}\n  <div class=\"chapter\">\n    <h2>About the Author</h2>\n    <p>${item.authorName} is passionate about ${item.topic.toLowerCase()} and helping readers achieve their goals.</p>\n  </div>\n</body>\n</html>`;\n\nreturn [{\n  json: {\n    ...item,\n    htmlEbook: htmlContent,\n    hasCover: !!coverData,\n    fileName: `${item.topic.replace(/[^a-z0-9]/gi, '_').toLowerCase()}_ebook.html`,\n    coverFileName: `${item.topic.replace(/[^a-z0-9]/gi, '_').toLowerCase()}_cover.png`\n  },\n  binary: coverData\n}];"
+      },
+      "id": "code-create-html-1",
+      "name": "Create HTML Ebook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2440, 400],
+      "notes": "Creates KDP-compatible HTML ebook format"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "output-success",
+              "name": "status",
+              "value": "SUCCESS",
+              "type": "string"
+            },
+            {
+              "id": "output-title",
+              "name": "bookTitle",
+              "value": "={{ $json.topic }}",
+              "type": "string"
+            },
+            {
+              "id": "output-author",
+              "name": "author",
+              "value": "={{ $json.authorName }}",
+              "type": "string"
+            },
+            {
+              "id": "output-chapters",
+              "name": "totalChapters",
+              "value": "={{ $json.totalChapters }}",
+              "type": "number"
+            },
+            {
+              "id": "output-words",
+              "name": "totalWords",
+              "value": "={{ $json.totalWords }}",
+              "type": "number"
+            },
+            {
+              "id": "output-html",
+              "name": "ebookHTML",
+              "value": "={{ $json.htmlEbook }}",
+              "type": "string"
+            },
+            {
+              "id": "output-instructions",
+              "name": "kdpPublishingInstructions",
+              "value": "=YOUR EBOOK IS READY FOR AMAZON KDP!\n\nNEXT STEPS:\n\n1. SAVE THE HTML FILE:\n   - Copy the ebookHTML content from this output\n   - Save as: {{ $json.fileName }}\n   - This is your complete ebook\n\n2. CONVERT TO KINDLE FORMAT:\n   - Download Kindle Create FREE from https://kdp.amazon.com/en_US/help/topic/G202131100\n   - Import your HTML file\n   - Preview and adjust formatting\n   - Export as .kpf file\n\n3. PREPARE YOUR COVER:\n   - The cover image was generated check binary data\n   - Save as: {{ $json.coverFileName }}\n   - KDP Requirements: 2560 x 1600 pixels minimum\n   - You may need to resize in free tool like Canva\n\n4. PUBLISH ON KDP:\n   - Go to https://kdp.amazon.com\n   - Click Create New Title\n   - Fill in book details\n   - Upload your .kpf ebook file\n   - Upload your cover image\n   - Set pricing minimum $2.99 for 70% royalty\n   - Submit for review\n\n5. OPTIONAL IMPROVEMENTS:\n   - Edit chapters for clarity and flow\n   - Add more examples and case studies\n   - Include exercises or worksheets\n   - Create a more professional cover in Canva\n   - Add front back matter copyright dedication\n   - Get beta readers for feedback\n\nYOUR BOOK STATS:\n   - Total Chapters: {{ $json.totalChapters }}\n   - Total Words: {{ $json.totalWords }}\n   - Genre: {{ $json.genre }}\n   - Generated: {{ $json.compiledAt }}\n\nPRO TIPS:\n   - Proofread carefully before publishing\n   - KDP review takes 24-72 hours\n   - Price competitively $2.99-$9.99 for first book\n   - Use KDP Select for free promotion days\n   - Create an author profile on Amazon\n\nCongratulations on creating your ebook!",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-final-output-1",
+      "name": "Final Output with KDP Instructions",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2660, 400],
+      "notes": "Complete output with ebook and detailed publishing instructions for Amazon KDP"
+    }
+  ],
+  "connections": {
+    "Start Ebook Generation": {
+      "main": [
+        [
+          {
+            "node": "Configure Ebook Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Ebook Settings": {
+      "main": [
+        [
+          {
+            "node": "Generate Book Outline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Book Outline": {
+      "main": [
+        [
+          {
+            "node": "Parse Outline into Chapters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Outline into Chapters": {
+      "main": [
+        [
+          {
+            "node": "Process Chapters One by One",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Chapters One by One": {
+      "main": [
+        [
+          {
+            "node": "Generate Chapter Content",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Compile Complete Book",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Chapter Content": {
+      "main": [
+        [
+          {
+            "node": "Format Chapter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Chapter": {
+      "main": [
+        [
+          {
+            "node": "Wait for Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Rate Limit": {
+      "main": [
+        [
+          {
+            "node": "Process Chapters One by One",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Complete Book": {
+      "main": [
+        [
+          {
+            "node": "Generate Cover Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Cover Image": {
+      "main": [
+        [
+          {
+            "node": "Create HTML Ebook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create HTML Ebook": {
+      "main": [
+        [
+          {
+            "node": "Final Output with KDP Instructions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2025-01-15T00:00:00.000Z",
+      "updatedAt": "2025-01-15T00:00:00.000Z",
+      "id": "tag-kdp",
+      "name": "kdp-publishing"
+    },
+    {
+      "createdAt": "2025-01-15T00:00:00.000Z",
+      "updatedAt": "2025-01-15T00:00:00.000Z",
+      "id": "tag-ai",
+      "name": "ai-generation"
+    },
+    {
+      "createdAt": "2025-01-15T00:00:00.000Z",
+      "updatedAt": "2025-01-15T00:00:00.000Z",
+      "id": "tag-free",
+      "name": "free-tools"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2025-01-15T00:00:00.000Z",
+  "versionId": "1"
+}
